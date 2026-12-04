@@ -47,6 +47,7 @@ var migrations = []string{
 	migration_34,
 	migration_35,
 	migration_36,
+	migration_37,
 }
 
 type skeletonMigrator struct {

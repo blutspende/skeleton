@@ -47,6 +47,7 @@ const (
 	msgCreateReagentControlResultRelationsFailed                     = "Create reagent control result relations failed"
 	msgCreateAnalysisResultControlResultRelationsFailed              = "Create analysis result control result relations failed"
 	msgMarkAnalysisResultControlResultRelationAsProcessedFailed      = "Mark analysis result control result relation as processed failed"
+	msgMarkReagentAnalysisResultRelationsAsProcessedFailed           = "Mark reagent analysis result relations as processed failed"
 	msgSaveCerberusIdForAnalysisResultFailed                         = "Save cerberus id for analysis result failed"
 	msgSaveCerberusIdForControlResultFailed                          = "Save cerberus id for control result failed"
 	msgSaveCerberusIdForReagentFailed                                = "Save cerberus id for reagent failed"
@@ -142,6 +143,7 @@ var (
 	ErrCreateReagentControlResultRelationsFailed                     = errors.New(msgCreateReagentControlResultRelationsFailed)
 	ErrCreateAnalysisResultControlResultRelationsFailed              = errors.New(msgCreateAnalysisResultControlResultRelationsFailed)
 	ErrMarkAnalysisResultControlResultRelationAsProcessedFailed      = errors.New(msgMarkAnalysisResultControlResultRelationAsProcessedFailed)
+	ErrMarkReagentAnalysisResultRelationsAsProcessedFailed           = errors.New(msgMarkReagentAnalysisResultRelationsAsProcessedFailed)
 	ErrSaveCerberusIdForAnalysisResultFailed                         = errors.New(msgSaveCerberusIdForAnalysisResultFailed)
 	ErrSaveCerberusIdForControlResultFailed                          = errors.New(msgSaveCerberusIdForControlResultFailed)
 	ErrSaveCerberusIdForReagentFailed                                = errors.New(msgSaveCerberusIdForReagentFailed)
@@ -367,6 +369,7 @@ type controlResultImageDAO struct {
 type analysisResultReagentRelationDAO struct {
 	AnalysisResultID uuid.UUID `db:"analysis_result_id"`
 	ReagentID        uuid.UUID `db:"reagent_id"`
+	IsProcessed      bool      `db:"is_processed"`
 }
 
 type reagentControlResultRelationDAO struct {
@@ -489,7 +492,6 @@ type AnalysisRepository interface {
 	DeleteOldAnalysisRequestsWithTx(ctx context.Context, cleanupDays, limit int, tx db.DbConnection) (int64, error)
 	DeleteOldAnalysisResultsWithTx(ctx context.Context, cleanupDays, limit int, tx db.DbConnection) (int64, error)
 
-	CreateReagents(ctx context.Context, reagents []Reagent) ([]uuid.UUID, error)
 	GetReagentsByIDs(ctx context.Context, reagentIDs []uuid.UUID) (map[uuid.UUID]Reagent, error)
 	CreateControlResultBatch(ctx context.Context, controlResults []ControlResult) ([]ControlResult, error)
 	UpdateControlResultBatchWithExpectedControl(ctx context.Context, controlResults []ControlResult) error
@@ -509,6 +511,7 @@ type AnalysisRepository interface {
 	GetControlResultsToValidate(ctx context.Context, analyteMappingIds []uuid.UUID) ([]ControlResult, error)
 
 	MarkReagentControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, reagentIDs []uuid.UUID) error
+	MarkReagentAnalysisResultRelationsAsProcessed(ctx context.Context, reagentID uuid.UUID, analysisResultIDs []uuid.UUID) error
 	MarkAnalysisResultControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, analysisResultIDs []uuid.UUID) error
 
 	CreateTransaction(ctx context.Context) (db.DbConnection, error)
@@ -993,8 +996,8 @@ func (r *analysisRepository) CreateAnalysisResultReagentRelations(ctx context.Co
 	}
 
 	err := utils.Partition(len(relationDAOs), analysisResultRelationBatch, func(low int, high int) error {
-		query := fmt.Sprintf(`INSERT INTO %s.sk_analysis_result_reagent_relations(analysis_result_id, reagent_id)
-		VALUES(:analysis_result_id, :reagent_id) ON CONFLICT DO NOTHING`, r.dbSchema)
+		query := fmt.Sprintf(`INSERT INTO %s.sk_analysis_result_reagent_relations(analysis_result_id, reagent_id, is_processed)
+		VALUES(:analysis_result_id, :reagent_id, :is_processed) ON CONFLICT DO NOTHING`, r.dbSchema)
 
 		_, err := r.db.NamedExec(ctx, query, relationDAOs[low:high])
 
@@ -1346,6 +1349,10 @@ func (r *analysisRepository) gatherAndAttachAllConnectedDataToAnalysisResults(ct
 		analysisResult := convertAnalysisResultDAOToAnalysisResult(analysisResultDAOs[analysisResultIndex])
 		analysisResult.Reagents = reagentMap[analysisResult.ID]
 		analysisResult.ControlResults = controlResultMap[analysisResult.ID]
+		analysisResult.AnalyteMapping.InstrumentAnalyte = analysisResultDAOs[analysisResultIndex].AnalyteMapping.InstrumentAnalyte
+		analysisResult.AnalyteMapping.AnalyteID = analysisResultDAOs[analysisResultIndex].AnalyteMapping.AnalyteID
+		analysisResult.AnalyteMapping.ResultType = analysisResultDAOs[analysisResultIndex].AnalyteMapping.ResultType
+		analysisResult.AnalyteMapping.ControlResultRequired = analysisResultDAOs[analysisResultIndex].AnalyteMapping.ControlResultRequired
 		analysisResult.AnalyteMapping.ChannelMappings = channelMappingsMap[analysisResultDAOs[analysisResultIndex].AnalyteMappingID]
 		analysisResult.AnalyteMapping.ResultMappings = resultMappingsMap[analysisResultDAOs[analysisResultIndex].AnalyteMappingID]
 		analysisResult.AnalyteMapping.ExpectedControlResults = expectedControlResultMap[analysisResultDAOs[analysisResultIndex].AnalyteMappingID]
@@ -2900,13 +2907,38 @@ func convertAnalysisResultToTO(ar AnalysisResult) (AnalysisResultTO, error) {
 			}
 		}
 
+		if len(ri.ControlResultIDs) > 0 {
+			reagentTO.ControlResultIDs = ri.ControlResultIDs
+		}
+
 		analysisResultTO.Reagents = append(analysisResultTO.Reagents, reagentTO)
+	}
+
+	for _, rr := range ar.ReagentReferences {
+		reagentReferenceTO := ReagentReferenceTO{
+			ReagentID: rr.ReagentID,
+		}
+
+		if len(rr.ControlResults) > 0 {
+			reagentReferenceTO.ControlResults, err = convertControlResultsToTOs(rr.ControlResults)
+			if err != nil {
+				return analysisResultTO, err
+			}
+		}
+
+		if len(rr.ControlResultIDs) > 0 {
+			reagentReferenceTO.ControlResultIDs = rr.ControlResultIDs
+		}
+
+		analysisResultTO.ReagentReferences = append(analysisResultTO.ReagentReferences, reagentReferenceTO)
 	}
 
 	analysisResultTO.ControlResults, err = convertControlResultsToTOs(ar.ControlResults)
 	if err != nil {
 		return analysisResultTO, err
 	}
+
+	analysisResultTO.ControlResultIDs = ar.ControlResultIDs
 
 	return analysisResultTO, nil
 }
@@ -3229,30 +3261,6 @@ func (r *analysisRepository) MarkAnalysisResultsAsProcessed(ctx context.Context,
 	})
 
 	return err
-}
-
-func (r *analysisRepository) CreateReagents(ctx context.Context, reagents []Reagent) ([]uuid.UUID, error) {
-	if len(reagents) == 0 {
-		return []uuid.UUID{}, nil
-	}
-
-	reagentDAOs := make([]reagentDAO, len(reagents))
-
-	for i := range reagents {
-		reagentDAOs[i] = convertReagentToDAO(reagents[i])
-	}
-
-	reagentIDsCerberusIDs, err := r.createReagents(ctx, reagentDAOs)
-	if err != nil {
-		return nil, err
-	}
-
-	reagentIDs := make([]uuid.UUID, 0)
-	for i := range reagentIDsCerberusIDs {
-		reagentIDs = append(reagentIDs, reagentIDsCerberusIDs[i].ID)
-	}
-
-	return reagentIDs, nil
 }
 
 func (r *analysisRepository) GetReagentsByIDs(ctx context.Context, reagentIDs []uuid.UUID) (map[uuid.UUID]Reagent, error) {
@@ -4169,7 +4177,7 @@ func (r *analysisRepository) GetControlReagentRelationsByControlResultIDs(ctx co
 
 func (r *analysisRepository) MarkReagentControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, reagentIDs []uuid.UUID) error {
 	err := utils.Partition(len(reagentIDs), maxParams, func(low int, high int) error {
-		query := fmt.Sprintf(`UPDATE %s.sk_reagent_control_result_relations SET is_processed = true WHERE control_result_id = ? AND reagent_id IN (?);`, r.dbSchema)
+		query := fmt.Sprintf(`UPDATE %s.sk_reagent_control_result_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE control_result_id = ? AND reagent_id IN (?);`, r.dbSchema)
 
 		query, args, _ := sqlx.In(query, controlResultID, reagentIDs[low:high])
 		query = r.db.Rebind(query)
@@ -4220,9 +4228,27 @@ func (r *analysisRepository) GetAnalysisResultsBySampleCodes(ctx context.Context
 	return analysisResultsBySampleCodes, nil
 }
 
+func (r *analysisRepository) MarkReagentAnalysisResultRelationsAsProcessed(ctx context.Context, reagentID uuid.UUID, analysisResultIDs []uuid.UUID) error {
+	err := utils.Partition(len(analysisResultIDs), maxParams, func(low int, high int) error {
+		query := fmt.Sprintf(`UPDATE %s.sk_analysis_result_reagent_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE reagent_id = ? AND analysis_result_id IN (?);`, r.dbSchema)
+
+		query, args, _ := sqlx.In(query, reagentID, analysisResultIDs[low:high])
+		query = r.db.Rebind(query)
+
+		_, err := r.db.Exec(ctx, query, args...)
+		if err != nil {
+			log.Error().Err(err).Msg(msgMarkReagentAnalysisResultRelationsAsProcessedFailed)
+			return ErrMarkReagentAnalysisResultRelationsAsProcessedFailed
+		}
+		return nil
+	})
+
+	return err
+}
+
 func (r *analysisRepository) MarkAnalysisResultControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, analysisResultIDs []uuid.UUID) error {
 	err := utils.Partition(len(analysisResultIDs), maxParams, func(low int, high int) error {
-		query := fmt.Sprintf(`UPDATE %s.sk_analysis_result_control_result_relations SET is_processed = true WHERE control_result_id = ? AND analysis_result_id IN (?);`, r.dbSchema)
+		query := fmt.Sprintf(`UPDATE %s.sk_analysis_result_control_result_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE control_result_id = ? AND analysis_result_id IN (?);`, r.dbSchema)
 
 		query, args, _ := sqlx.In(query, controlResultID, analysisResultIDs[low:high])
 		query = r.db.Rebind(query)

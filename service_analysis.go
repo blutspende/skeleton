@@ -29,6 +29,7 @@ type AnalysisService interface {
 	RevokeAnalysisRequests(ctx context.Context, workItemIDs []uuid.UUID) error
 	ReexamineAnalysisRequestsBatch(ctx context.Context, workItemIDs []uuid.UUID) error
 	CreateAnalysisResultsBatch(ctx context.Context, analysisResults AnalysisResultSet) ([]AnalysisResult, error)
+	ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(analysisResultSet AnalysisResultSet) []AnalysisResult
 	CreateControlResultBatch(ctx context.Context, controlResults []StandaloneControlResult) ([]StandaloneControlResult, error)
 	GetAnalysisResultsByIDsWithRecalculatedStatus(ctx context.Context, analysisResultIDs []uuid.UUID, reValidateControlResult bool) ([]AnalysisResult, error)
 	ValidateAndUpdatingExistingControlResults(ctx context.Context, analyteMappingIds []uuid.UUID) error
@@ -215,9 +216,18 @@ func (as *analysisService) CreateAnalysisResultsBatch(ctx context.Context, analy
 		return nil, err
 	}
 
-	savedAnalysisResults := savedResultDataList.Results
+	savedAnalysisResults := as.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(savedResultDataList)
+
+	return savedAnalysisResults, nil
+}
+
+// ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents prepares results for submission.
+// Merges shared Reagents and ControlResults into each AnalysisResult and removes duplicates.
+// Separates known Cerberus Reagents and ControlResults into references or IDs while retaining new records.
+func (as *analysisService) ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(analysisResultSet AnalysisResultSet) []AnalysisResult {
+	savedAnalysisResults := analysisResultSet.Results
 	for i := range savedAnalysisResults {
-		savedAnalysisResults[i].Reagents = append(savedAnalysisResults[i].Reagents, savedResultDataList.Reagents...)
+		savedAnalysisResults[i].Reagents = append(savedAnalysisResults[i].Reagents, analysisResultSet.Reagents...)
 		if len(savedAnalysisResults[i].Reagents) != 0 {
 			//gathering unique Reagents By ID and the unique ControlResults by ID that are connected to the reagents
 			reagentMap := make(map[uuid.UUID]Reagent)
@@ -227,9 +237,9 @@ func (as *analysisService) CreateAnalysisResultsBatch(ctx context.Context, analy
 					reagentMap[savedAnalysisResults[i].Reagents[j].ID] = savedAnalysisResults[i].Reagents[j]
 					controlMapByReagentID[savedAnalysisResults[i].Reagents[j].ID] = make(map[uuid.UUID]ControlResult)
 				}
-				for k := range savedResultDataList.ControlResults {
-					if _, ok := controlMapByReagentID[savedAnalysisResults[i].Reagents[j].ID][savedResultDataList.ControlResults[k].ID]; !ok {
-						controlMapByReagentID[savedAnalysisResults[i].Reagents[j].ID][savedResultDataList.ControlResults[k].ID] = savedResultDataList.ControlResults[k]
+				for k := range analysisResultSet.ControlResults {
+					if _, ok := controlMapByReagentID[savedAnalysisResults[i].Reagents[j].ID][analysisResultSet.ControlResults[k].ID]; !ok {
+						controlMapByReagentID[savedAnalysisResults[i].Reagents[j].ID][analysisResultSet.ControlResults[k].ID] = analysisResultSet.ControlResults[k]
 					}
 				}
 				for k := range savedAnalysisResults[i].ControlResults {
@@ -244,7 +254,7 @@ func (as *analysisService) CreateAnalysisResultsBatch(ctx context.Context, analy
 				}
 			}
 
-			//separating the existing ControlResults from the new ControlResults and the same with Reagents to minimize the amount of data sent
+			//separating the ControlResults and Reagents that Cerberus knows about from the new records to minimize the amount of data sent
 			newReagents := make([]Reagent, 0)
 			existingReagents := make([]ReagentReference, 0)
 			for reagentID := range reagentMap {
@@ -276,7 +286,7 @@ func (as *analysisService) CreateAnalysisResultsBatch(ctx context.Context, analy
 			savedAnalysisResults[i].ReagentReferences = existingReagents
 			savedAnalysisResults[i].ControlResults = nil
 		} else {
-			savedAnalysisResults[i].ControlResults = append(savedAnalysisResults[i].ControlResults, savedResultDataList.ControlResults...)
+			savedAnalysisResults[i].ControlResults = append(savedAnalysisResults[i].ControlResults, analysisResultSet.ControlResults...)
 			newControlResults := make([]ControlResult, 0)
 			existingControlResults := make([]uuid.UUID, 0)
 			for k, controlResult := range savedAnalysisResults[i].ControlResults {
@@ -290,8 +300,7 @@ func (as *analysisService) CreateAnalysisResultsBatch(ctx context.Context, analy
 			savedAnalysisResults[i].ControlResultIDs = existingControlResults
 		}
 	}
-
-	return savedAnalysisResults, nil
+	return savedAnalysisResults
 }
 
 func (as *analysisService) createAnalysisResultsBatch(ctx context.Context, tx db.DbConnection, analysisResultSet AnalysisResultSet) (AnalysisResultSet, error) {
@@ -457,6 +466,7 @@ func (as *analysisService) createAnalysisResultsBatch(ctx context.Context, tx db
 			analysisResultReagentRelationDAOs = append(analysisResultReagentRelationDAOs, analysisResultReagentRelationDAO{
 				AnalysisResultID: analysisResult.ID,
 				ReagentID:        reagentID,
+				IsProcessed:      false,
 			})
 			controlResultsToLink := resultRelationsMap[analysisResult.ID][reagentID]
 			controlResultsToLink = append(controlResultsToLink, commonControlResultIds...)
@@ -472,7 +482,7 @@ func (as *analysisService) createAnalysisResultsBatch(ctx context.Context, tx db
 					reagentControlResultRelationDAOs = append(reagentControlResultRelationDAOs, reagentControlResultRelationDAO{
 						ReagentID:       reagentID,
 						ControlResultID: controlResultID,
-						IsProcessed:     true,
+						IsProcessed:     false,
 					})
 					alreadyCreatedReagentControlRelationMap[reagentID][controlResultID] = true
 				}
@@ -484,7 +494,27 @@ func (as *analysisService) createAnalysisResultsBatch(ctx context.Context, tx db
 					analysisResultControlResultRelationDAOs = append(analysisResultControlResultRelationDAOs, analysisResultControlResultRelationDAO{
 						AnalysisResultID: analysisResult.ID,
 						ControlResultID:  controlResultID,
-						IsProcessed:      true,
+						IsProcessed:      false,
+					})
+					alreadyCreatedAnalysisResultControlRelationMap[analysisResult.ID][controlResultID] = true
+				}
+			}
+		}
+		if len(reagentsToLink) == 0 {
+			controlResultsToLink := make([]uuid.UUID, 0)
+			controlResultsToLink = append(controlResultsToLink, commonControlResultIds...)
+			for _, controlResult := range analysisResult.ControlResults {
+				controlResultsToLink = append(controlResultsToLink, controlResult.ID)
+			}
+			for _, controlResultID := range controlResultsToLink {
+				if !alreadyCreatedAnalysisResultControlRelationMap[analysisResult.ID][controlResultID] {
+					if _, ok := alreadyCreatedAnalysisResultControlRelationMap[analysisResult.ID]; !ok {
+						alreadyCreatedAnalysisResultControlRelationMap[analysisResult.ID] = make(map[uuid.UUID]bool)
+					}
+					analysisResultControlResultRelationDAOs = append(analysisResultControlResultRelationDAOs, analysisResultControlResultRelationDAO{
+						AnalysisResultID: analysisResult.ID,
+						ControlResultID:  controlResultID,
+						IsProcessed:      false,
 					})
 					alreadyCreatedAnalysisResultControlRelationMap[analysisResult.ID][controlResultID] = true
 				}
@@ -664,7 +694,7 @@ func (as *analysisService) createReagentsByAnalysisResultID(ctx context.Context,
 		analysisResultIDsProcessingOrder = append(analysisResultIDsProcessingOrder, analysisResultID)
 	}
 
-	reagentIDs, err := as.analysisRepository.WithTransaction(tx).CreateReagents(ctx, reagentList)
+	savedReagents, err := as.analysisRepository.WithTransaction(tx).CreateReagentBatch(ctx, reagentList)
 	if err != nil {
 		return nil, err
 	}
@@ -673,8 +703,7 @@ func (as *analysisService) createReagentsByAnalysisResultID(ctx context.Context,
 	for _, analysisResultID := range analysisResultIDsProcessingOrder {
 		reagents := reagentsByAnalysisResultID[analysisResultID]
 		for j := range reagents {
-			reagentsByAnalysisResultID[analysisResultID][j].ID = reagentIDs[index]
-
+			reagentsByAnalysisResultID[analysisResultID][j] = savedReagents[index]
 			index++
 		}
 	}
@@ -721,7 +750,7 @@ func (as *analysisService) createControlResultBatch(ctx context.Context, tx db.D
 		return standaloneControlResults, err
 	}
 
-	reagentIDs, err := as.analysisRepository.WithTransaction(tx).CreateReagents(ctx, reagents)
+	savedReagents, err := as.analysisRepository.WithTransaction(tx).CreateReagentBatch(ctx, reagents)
 	if err != nil {
 		return standaloneControlResults, err
 	}
@@ -735,9 +764,8 @@ func (as *analysisService) createControlResultBatch(ctx context.Context, tx db.D
 		standaloneControlResults[i].ID = controlResults[i].ID
 
 		for j := range standaloneControlResults[i].Reagents {
-			standaloneControlResults[i].Reagents[j].ID = reagentIDs[reagentIndex]
-
-			reagentControlResultRelationDAOs = append(reagentControlResultRelationDAOs, reagentControlResultRelationDAO{ReagentID: reagentIDs[reagentIndex], ControlResultID: controlResults[i].ID, IsProcessed: false})
+			standaloneControlResults[i].Reagents[j] = savedReagents[reagentIndex]
+			reagentControlResultRelationDAOs = append(reagentControlResultRelationDAOs, reagentControlResultRelationDAO{ReagentID: savedReagents[reagentIndex].ID, ControlResultID: controlResults[i].ID, IsProcessed: false})
 
 			reagentIndex++
 		}
@@ -880,15 +908,36 @@ func (as *analysisService) QueueAnalysisResults(ctx context.Context, results []A
 	analysisResultIDsToMarkAsProcessed := make([]uuid.UUID, 0)
 	controlResultReagentRelationsToMarkAsProcessed := make(map[uuid.UUID][]uuid.UUID)
 	controlResultAnalysisResultRelationsToMarkAsProcessed := make(map[uuid.UUID][]uuid.UUID)
+	reagentAnalysisResulRelationsToMarkAsProcessed := make(map[uuid.UUID][]uuid.UUID)
 
 	for _, result := range results {
 		analysisResultIDsToMarkAsProcessed = append(analysisResultIDsToMarkAsProcessed, result.ID)
 
 		for _, reagent := range result.Reagents {
+			reagentAnalysisResulRelationsToMarkAsProcessed[reagent.ID] = append(reagentAnalysisResulRelationsToMarkAsProcessed[reagent.ID], result.ID)
 
 			for _, controlResult := range reagent.ControlResults {
 				controlResultReagentRelationsToMarkAsProcessed[controlResult.ID] = append(controlResultReagentRelationsToMarkAsProcessed[controlResult.ID], reagent.ID)
 				controlResultAnalysisResultRelationsToMarkAsProcessed[controlResult.ID] = append(controlResultAnalysisResultRelationsToMarkAsProcessed[controlResult.ID], result.ID)
+			}
+
+			for _, controlResultID := range reagent.ControlResultIDs {
+				controlResultReagentRelationsToMarkAsProcessed[controlResultID] = append(controlResultReagentRelationsToMarkAsProcessed[controlResultID], reagent.ID)
+				controlResultAnalysisResultRelationsToMarkAsProcessed[controlResultID] = append(controlResultAnalysisResultRelationsToMarkAsProcessed[controlResultID], result.ID)
+			}
+		}
+
+		for _, reagentReference := range result.ReagentReferences {
+			reagentAnalysisResulRelationsToMarkAsProcessed[reagentReference.ReagentID] = append(reagentAnalysisResulRelationsToMarkAsProcessed[reagentReference.ReagentID], result.ID)
+
+			for _, controlResult := range reagentReference.ControlResults {
+				controlResultReagentRelationsToMarkAsProcessed[controlResult.ID] = append(controlResultReagentRelationsToMarkAsProcessed[controlResult.ID], reagentReference.ReagentID)
+				controlResultAnalysisResultRelationsToMarkAsProcessed[controlResult.ID] = append(controlResultAnalysisResultRelationsToMarkAsProcessed[controlResult.ID], result.ID)
+			}
+
+			for _, controlResultID := range reagentReference.ControlResultIDs {
+				controlResultReagentRelationsToMarkAsProcessed[controlResultID] = append(controlResultReagentRelationsToMarkAsProcessed[controlResultID], reagentReference.ReagentID)
+				controlResultAnalysisResultRelationsToMarkAsProcessed[controlResultID] = append(controlResultAnalysisResultRelationsToMarkAsProcessed[controlResultID], result.ID)
 			}
 		}
 	}
@@ -903,6 +952,14 @@ func (as *analysisService) QueueAnalysisResults(ctx context.Context, results []A
 
 	for controlResultID, analysisResultIDs := range controlResultAnalysisResultRelationsToMarkAsProcessed {
 		err = as.analysisRepository.WithTransaction(tx).MarkAnalysisResultControlResultRelationsAsProcessed(ctx, controlResultID, analysisResultIDs)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+
+	for reagentID, analysisResultIDs := range reagentAnalysisResulRelationsToMarkAsProcessed {
+		err = as.analysisRepository.WithTransaction(tx).MarkReagentAnalysisResultRelationsAsProcessed(ctx, reagentID, analysisResultIDs)
 		if err != nil {
 			_ = tx.Rollback()
 			return err

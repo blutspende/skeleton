@@ -212,61 +212,11 @@ func (s *skeleton) SubmitControlResults(ctx context.Context, standaloneControlRe
 		return err
 	}
 
-	analysisResultIDMap := make(map[uuid.UUID]interface{})
-	for i, standaloneControl := range standaloneControlResults {
-		for j, analysisResultID := range standaloneControl.ResultIDs {
-			if _, ok := analysisResultIDMap[analysisResultID]; !ok {
-				analysisResultIDMap[standaloneControlResults[i].ResultIDs[j]] = nil
-			}
-		}
-	}
-
-	var analysisResultIDMapNotSentToCerberus map[uuid.UUID]interface{}
-	analysisResultIDsNotSentToCerberus := make([]uuid.UUID, 0)
-	standaloneControlResultsToUpload := make([]StandaloneControlResult, 0)
-	analysisResultIDMapNotSentToCerberus, err = s.analysisService.GetAnalysisResultIDsNotSavedIntoCerberusByAnalysisResultIDMap(ctx, analysisResultIDMap)
-
-	for i, standaloneControl := range standaloneControlResults {
-		analysisResultIDsAlreadySentToCerberus := make([]uuid.UUID, 0)
-		for j, analysisResultID := range standaloneControl.ResultIDs {
-			if _, ok := analysisResultIDMapNotSentToCerberus[analysisResultID]; !ok {
-				analysisResultIDsAlreadySentToCerberus = append(analysisResultIDsAlreadySentToCerberus, standaloneControlResults[i].ResultIDs[j])
-			} else {
-				analysisResultIDsNotSentToCerberus = append(analysisResultIDsNotSentToCerberus, standaloneControlResults[i].ResultIDs[j])
-			}
-		}
-		standaloneControlResults[i].ResultIDs = analysisResultIDsAlreadySentToCerberus
-		if len(standaloneControlResults[i].ResultIDs) > 0 || len(analysisResultIDsNotSentToCerberus) == 0 {
-			standaloneControlResultsToUpload = append(standaloneControlResultsToUpload, standaloneControlResults[i])
-		}
-	}
-
 	go func(controlResults []StandaloneControlResult) {
 		for i := range controlResults {
 			s.manager.SendControlResultForProcessing(controlResults[i])
 		}
-	}(standaloneControlResultsToUpload)
-
-	go func(analysisResultIDs []uuid.UUID) {
-		analysisResults, err := s.analysisService.GetAnalysisResultsByIDsWithRecalculatedStatus(ctx, analysisResultIDs, true)
-		if err != nil {
-			log.Error().Err(err).Msg("get analysis results by analysisResultIds with recalculated status failed after saving control results")
-			return
-		}
-
-		for i := range analysisResults {
-			analyteRequests, err := s.analysisRepository.GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx, analysisResults[i].SampleCode, analysisResults[i].AnalyteMapping.AnalyteID)
-			if err != nil {
-				log.Error().Err(err).Msg("get analysis requests by sample code and analyteID failed after saving results")
-				return
-			}
-
-			for j := range analyteRequests {
-				analysisResults[i].AnalysisRequest = analyteRequests[j]
-				s.manager.SendResultForProcessing(analysisResults[i])
-			}
-		}
-	}(analysisResultIDsNotSentToCerberus)
+	}(standaloneControlResults)
 
 	return nil
 }
@@ -973,6 +923,7 @@ func (s *skeleton) enqueueUnprocessedAnalysisResults(ctx context.Context) {
 					failed = append(failed, partition...)
 					return err
 				}
+				results = s.analysisService.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(AnalysisResultSet{Results: results})
 
 				for i := range results {
 					analysisRequests, err := s.analysisRepository.GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx, results[i].SampleCode, results[i].AnalyteMapping.AnalyteID)
@@ -1361,6 +1312,30 @@ func (s *skeleton) processControlResultBatches(ctx context.Context) {
 			err := s.analysisService.QueueControlResults(ctx, controlResultsToQueue)
 			if err != nil {
 				controlResultsToRetry = append(controlResultsToRetry, controlResultsToQueue...)
+			} else {
+				go func(savedStandaloneControlResultsMap map[uuid.UUID]StandaloneControlResult) {
+					for controlResultID := range savedStandaloneControlResultsMap {
+						analysisResults, err := s.analysisService.GetAnalysisResultsByIDsWithRecalculatedStatus(ctx, savedStandaloneControlResultsMap[controlResultID].ResultIDs, true)
+						if err != nil {
+							log.Error().Err(err).Msg("get analysis results by analysisResultIds with recalculated status failed after saving control results cerberus queue items")
+							return
+						}
+						analysisResults = s.analysisService.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(AnalysisResultSet{Results: analysisResults})
+
+						for i := range analysisResults {
+							analyteRequests, err := s.analysisRepository.GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx, analysisResults[i].SampleCode, analysisResults[i].AnalyteMapping.AnalyteID)
+							if err != nil {
+								log.Error().Err(err).Msg("get analysis requests by sample code and analyteID failed after saving control results cerberus queue items")
+								return
+							}
+
+							for j := range analyteRequests {
+								analysisResults[i].AnalysisRequest = analyteRequests[j]
+								s.manager.SendResultForProcessing(analysisResults[i])
+							}
+						}
+					}
+				}(standaloneControlResultMap)
 			}
 		}
 		if len(controlResultsToRetry) == 0 {
