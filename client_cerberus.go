@@ -128,6 +128,7 @@ type AnalysisResultTO struct {
 	Reagents                 []ReagentTO          `json:"reagents"`
 	ReagentReferences        []ReagentReferenceTO `json:"reagentReferences"`
 	ControlResults           []ControlResultTO    `json:"controlResults"`
+	ControlResultIDs         []uuid.UUID          `json:"controlResultIds"`
 	Images                   []ImageTO            `json:"images"`
 	WarnFlag                 bool                 `json:"warnFlag"`
 	Warnings                 []string             `json:"warnings"`
@@ -140,13 +141,14 @@ type ImageTO struct {
 }
 
 type ReagentTO struct {
-	ID             uuid.UUID                  `json:"id"`
-	Manufacturer   string                     `json:"manufacturer"`
-	Name           string                     `json:"name"`
-	SerialNo       string                     `json:"serialNo"`
-	LotNo          string                     `json:"lotNo"`
-	Type           instrumentenum.ReagentType `json:"type"`
-	ControlResults []ControlResultTO          `json:"controlResults"`
+	ID               uuid.UUID                  `json:"id"`
+	Manufacturer     string                     `json:"manufacturer"`
+	Name             string                     `json:"name"`
+	SerialNo         string                     `json:"serialNo"`
+	LotNo            string                     `json:"lotNo"`
+	Type             instrumentenum.ReagentType `json:"type"`
+	ControlResultIDs []uuid.UUID                `json:"controlResultIds"`
+	ControlResults   []ControlResultTO          `json:"controlResults"`
 }
 
 type ReagentReferenceTO struct {
