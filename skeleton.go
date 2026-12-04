@@ -986,6 +986,16 @@ func (s *skeleton) enqueueUnprocessedControlResults(ctx context.Context) {
 					failed = append(failed, partition...)
 					return err
 				}
+				for controlResultID := range controlMap {
+					controlResult := controlMap[controlResultID]
+					controlResult, err = s.analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
+					if err != nil {
+						failed = append(failed, partition...)
+						return err
+					}
+					controlMap[controlResultID] = controlResult
+				}
+
 				for _, reagentIDs := range controlReagentMap {
 					for i := range reagentIDs {
 						if _, ok := reagentIDMap[reagentIDs[i]]; !ok {
@@ -1024,7 +1034,7 @@ func (s *skeleton) enqueueUnprocessedControlResults(ctx context.Context) {
 			})
 
 			if err != nil {
-				log.Error().Err(err).Msg("GetControlResultsByIDs failed")
+				log.Error().Err(err).Msg("Get or Validate ControlResults failed")
 				controlIDs = failed
 				time.Sleep(time.Duration(s.config.UnprocessedAnalysisResultErrorRetryMinutes) * time.Minute)
 				continue
@@ -1313,29 +1323,11 @@ func (s *skeleton) processControlResultBatches(ctx context.Context) {
 			if err != nil {
 				controlResultsToRetry = append(controlResultsToRetry, controlResultsToQueue...)
 			} else {
-				go func(savedStandaloneControlResultsMap map[uuid.UUID]StandaloneControlResult) {
-					for controlResultID := range savedStandaloneControlResultsMap {
-						analysisResults, err := s.analysisService.GetAnalysisResultsByIDsWithRecalculatedStatus(ctx, savedStandaloneControlResultsMap[controlResultID].ResultIDs, true)
-						if err != nil {
-							log.Error().Err(err).Msg("get analysis results by analysisResultIds with recalculated status failed after saving control results cerberus queue items")
-							return
-						}
-						analysisResults = s.analysisService.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(AnalysisResultSet{Results: analysisResults})
-
-						for i := range analysisResults {
-							analyteRequests, err := s.analysisRepository.GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx, analysisResults[i].SampleCode, analysisResults[i].AnalyteMapping.AnalyteID)
-							if err != nil {
-								log.Error().Err(err).Msg("get analysis requests by sample code and analyteID failed after saving control results cerberus queue items")
-								return
-							}
-
-							for j := range analyteRequests {
-								analysisResults[i].AnalysisRequest = analyteRequests[j]
-								s.manager.SendResultForProcessing(analysisResults[i])
-							}
-						}
-					}
-				}(standaloneControlResultMap)
+				queuedControlIDs := make([]uuid.UUID, 0)
+				for i := range controlResultsToQueue {
+					queuedControlIDs = append(queuedControlIDs, controlResultsToQueue[i].ID)
+				}
+				s.manager.SendControlResultIdsToAnalysisResultStatusRecalculation(queuedControlIDs)
 			}
 		}
 		if len(controlResultsToRetry) == 0 {

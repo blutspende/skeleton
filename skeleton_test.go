@@ -1527,6 +1527,9 @@ func (m *analysisServiceMock) ProcessStuckImagesToCerberus(ctx context.Context) 
 func (m *analysisServiceMock) SetAnalysisResultStatusBasedOnControlResults(ctx context.Context, analysisResult AnalysisResult, commonControlResults []ControlResult, reValidateControlResult bool) (AnalysisResult, error) {
 	return analysisResult, nil
 }
+func (m *analysisServiceMock) SetControlResultIsValidAndExpectedControlResultId(controlResult ControlResult) (ControlResult, error) {
+	return controlResult, nil
+}
 func (m *analysisServiceMock) GetAnalysisResultIDsNotSavedIntoCerberusByAnalysisResultIDMap(ctx context.Context, analysisResultIDMap map[uuid.UUID]interface{}) (map[uuid.UUID]interface{}, error) {
 	return nil, nil
 }

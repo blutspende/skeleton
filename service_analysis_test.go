@@ -196,6 +196,8 @@ func TestCreateAnalysisResultStatusAndControlResultWithoutExpectedControlResult(
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsValid(t *testing.T) {
 	defer Recover(t)
 
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
+
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
 		ID:             uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
@@ -214,7 +216,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsVa
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.True(t, result.IsValid)
 	assert.True(t, result.IsComparedToExpectedResult)
@@ -223,6 +225,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsVa
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNotValid(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
@@ -242,7 +246,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNo
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.False(t, result.IsValid)
 	assert.True(t, result.IsComparedToExpectedResult)
@@ -251,6 +255,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNo
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnValidatingResult(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
@@ -270,7 +276,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnVali
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.NotNil(t, err)
 	assert.Equal(t, ErrUnsupportedExpectedControlResultFound, err)
 	assert.False(t, result.IsValid)
@@ -281,11 +287,13 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnVali
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereResultNotValidated(t *testing.T) {
 	defer Recover(t)
 
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
+
 	analyteMapping := setupAnalyteMappingForControlValidation()
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.False(t, result.IsValid)
 	assert.False(t, result.IsComparedToExpectedResult)
@@ -294,6 +302,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereResultNotVa
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereExpectedControlResultSampleCodeIsWildcard(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	// Arrange
 	expectedControlResult := ExpectedControlResult{
@@ -306,7 +316,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereExpectedCon
 	analyteMapping.ExpectedControlResults = []ExpectedControlResult{expectedControlResult}
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 	// Act
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	// Assert
 	assert.Nil(t, err)
 	assert.True(t, result.IsValid)

@@ -4176,7 +4176,7 @@ func (r *analysisRepository) GetControlReagentRelationsByControlResultIDs(ctx co
 }
 
 func (r *analysisRepository) MarkReagentControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, reagentIDs []uuid.UUID) error {
-	err := utils.Partition(len(reagentIDs), maxParams, func(low int, high int) error {
+	err := utils.Partition(len(reagentIDs), maxParams-1, func(low int, high int) error {
 		query := fmt.Sprintf(`UPDATE %s.sk_reagent_control_result_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE control_result_id = ? AND reagent_id IN (?);`, r.dbSchema)
 
 		query, args, _ := sqlx.In(query, controlResultID, reagentIDs[low:high])
@@ -4229,7 +4229,7 @@ func (r *analysisRepository) GetAnalysisResultsBySampleCodes(ctx context.Context
 }
 
 func (r *analysisRepository) MarkReagentAnalysisResultRelationsAsProcessed(ctx context.Context, reagentID uuid.UUID, analysisResultIDs []uuid.UUID) error {
-	err := utils.Partition(len(analysisResultIDs), maxParams, func(low int, high int) error {
+	err := utils.Partition(len(analysisResultIDs), maxParams-1, func(low int, high int) error {
 		query := fmt.Sprintf(`UPDATE %s.sk_analysis_result_reagent_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE reagent_id = ? AND analysis_result_id IN (?);`, r.dbSchema)
 
 		query, args, _ := sqlx.In(query, reagentID, analysisResultIDs[low:high])
@@ -4247,7 +4247,7 @@ func (r *analysisRepository) MarkReagentAnalysisResultRelationsAsProcessed(ctx c
 }
 
 func (r *analysisRepository) MarkAnalysisResultControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, analysisResultIDs []uuid.UUID) error {
-	err := utils.Partition(len(analysisResultIDs), maxParams, func(low int, high int) error {
+	err := utils.Partition(len(analysisResultIDs), maxParams-1, func(low int, high int) error {
 		query := fmt.Sprintf(`UPDATE %s.sk_analysis_result_control_result_relations SET is_processed = true, modified_at = timezone('utc', now()) WHERE control_result_id = ? AND analysis_result_id IN (?);`, r.dbSchema)
 
 		query, args, _ := sqlx.In(query, controlResultID, analysisResultIDs[low:high])

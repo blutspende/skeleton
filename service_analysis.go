@@ -43,6 +43,7 @@ type AnalysisService interface {
 	SaveCerberusIDsForControlResultBatchItems(ctx context.Context, controlResults []ResultBatchItem)
 	SaveCerberusIDsForReagentBatchItems(ctx context.Context, reagents []ResultBatchItem)
 	SetAnalysisResultStatusBasedOnControlResults(ctx context.Context, analysisResult AnalysisResult, commonControlResults []ControlResult, reValidateControlResult bool) (AnalysisResult, error)
+	SetControlResultIsValidAndExpectedControlResultId(controlResult ControlResult) (ControlResult, error)
 	GetAnalysisResultIDsNotSavedIntoCerberusByAnalysisResultIDMap(ctx context.Context, analysisResultIDMap map[uuid.UUID]interface{}) (map[uuid.UUID]interface{}, error)
 	GetAnalysisResultsBySampleCodes(ctx context.Context, sampleCodes []string, cutoffDays int) (map[string][]AnalysisResult, error)
 }
@@ -354,7 +355,7 @@ func (as *analysisService) createAnalysisResultsBatch(ctx context.Context, tx db
 	}
 
 	for i := range analysisResultSet.ControlResults {
-		analysisResultSet.ControlResults[i], err = setControlResultIsValidAndExpectedControlResultId(analysisResultSet.ControlResults[i])
+		analysisResultSet.ControlResults[i], err = as.SetControlResultIsValidAndExpectedControlResultId(analysisResultSet.ControlResults[i])
 		if err != nil {
 			return analysisResultSet, err
 		}
@@ -558,7 +559,7 @@ func (as *analysisService) SetAnalysisResultStatusBasedOnControlResults(ctx cont
 				var controlResult ControlResult
 				if reValidateControlResult {
 					var err error
-					controlResult, err = setControlResultIsValidAndExpectedControlResultId(analysisResult.Reagents[j].ControlResults[k])
+					controlResult, err = as.SetControlResultIsValidAndExpectedControlResultId(analysisResult.Reagents[j].ControlResults[k])
 					if err != nil {
 						return analysisResult, err
 					}
@@ -577,7 +578,7 @@ func (as *analysisService) SetAnalysisResultStatusBasedOnControlResults(ctx cont
 			var controlResult ControlResult
 			if reValidateControlResult {
 				var err error
-				controlResult, err = setControlResultIsValidAndExpectedControlResultId(analysisResult.ControlResults[j])
+				controlResult, err = as.SetControlResultIsValidAndExpectedControlResultId(analysisResult.ControlResults[j])
 				if err != nil {
 					return analysisResult, err
 				}
@@ -625,7 +626,7 @@ func (as *analysisService) SetAnalysisResultStatusBasedOnControlResults(ctx cont
 	return analysisResult, nil
 }
 
-func setControlResultIsValidAndExpectedControlResultId(controlResult ControlResult) (ControlResult, error) {
+func (as *analysisService) SetControlResultIsValidAndExpectedControlResultId(controlResult ControlResult) (ControlResult, error) {
 	// Setup default return structure
 	controlResult.IsValid = false
 	controlResult.IsComparedToExpectedResult = false
@@ -736,7 +737,7 @@ func (as *analysisService) createControlResultBatch(ctx context.Context, tx db.D
 
 	var err error
 	for i := range standaloneControlResults {
-		crs[i], err = setControlResultIsValidAndExpectedControlResultId(standaloneControlResults[i].ControlResult)
+		crs[i], err = as.SetControlResultIsValidAndExpectedControlResultId(standaloneControlResults[i].ControlResult)
 		if err != nil {
 			_ = tx.Rollback()
 			return standaloneControlResults, err
@@ -835,7 +836,7 @@ func (as *analysisService) ValidateAndUpdatingExistingControlResults(ctx context
 
 	updatedControlResultIds := make([]uuid.UUID, 0)
 	for i := range controlResults {
-		cr, err := setControlResultIsValidAndExpectedControlResultId(controlResults[i])
+		cr, err := as.SetControlResultIsValidAndExpectedControlResultId(controlResults[i])
 		if err == nil {
 			controlResults[i] = cr
 			updatedControlResultIds = append(updatedControlResultIds, controlResults[i].ID)
@@ -873,6 +874,8 @@ func (as *analysisService) AnalysisResultStatusRecalculationAndSendForProcessing
 	if err != nil {
 		return err
 	}
+
+	updatedAnalysisResults = as.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(AnalysisResultSet{Results: updatedAnalysisResults})
 
 	go func(analysisResults []AnalysisResult) {
 		for i := range analysisResults {
