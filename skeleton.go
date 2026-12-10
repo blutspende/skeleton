@@ -37,6 +37,7 @@ type skeleton struct {
 	resultBatchesChan                          chan []AnalysisResult
 	controlResultsBuffer                       []StandaloneControlResult
 	controlResultBatchesChan                   chan []StandaloneControlResult
+	analysisResultIDsFromControlResult         chan []uuid.UUID
 	controlValidationAnalyteMappingsBuffer     []uuid.UUID
 	controlValidationAnalyteMappingBatchesChan chan []uuid.UUID
 	analysisResultStatusControlIdsBuffer       []uuid.UUID
@@ -753,6 +754,7 @@ func (s *skeleton) Start() error {
 	go s.processResults(s.ctx)
 	go s.processAnalysisResultBatches(s.ctx)
 	go s.processControlResultBatches(s.ctx)
+	go s.processControlResultIDsFromControlResult(s.ctx)
 	go s.submitResultsToCerberus(s.ctx)
 	go s.processStuckImagesToDEA(s.ctx)
 	go s.processStuckImagesToCerberus(s.ctx)
@@ -1153,87 +1155,91 @@ func (s *skeleton) processResults(ctx context.Context) {
 
 func (s *skeleton) processAnalysisResultBatches(ctx context.Context) {
 	for {
-		resultsBatch, ok := <-s.resultBatchesChan
-		if !ok {
-			log.Fatal().Msg("processing analysis result batches stopped: resultBatches channel closed")
-		}
-
-		if len(resultsBatch) < 1 {
-			continue
-		}
-		results := make([]AnalysisResult, 0)
-		resultsNotYetSyncedToDEA := make([]AnalysisResult, 0)
-		resultsToRetry := make([]AnalysisResult, 0)
-		messageInIDs := make([]uuid.UUID, 0)
-		for i := range resultsBatch {
-			retryResult := false
-			controls, controlsToRetry := s.updateControlResultsWithDEARawMessageID(ctx, resultsBatch[i].ControlResults)
-			if len(controlsToRetry) != 0 || len(controls) != len(resultsBatch[i].ControlResults) {
-				resultsToRetry = append(resultsToRetry, resultsBatch[i])
-				continue
-			}
-			resultsBatch[i].ControlResults = controls
-			for j := range resultsBatch[i].Reagents {
-				reagentControls, reagentControlsToRetry := s.updateControlResultsWithDEARawMessageID(ctx, resultsBatch[i].Reagents[j].ControlResults)
-				if len(reagentControlsToRetry) != 0 || len(reagentControls) != len(resultsBatch[i].Reagents[j].ControlResults) {
-					retryResult = true
-					break
-				}
-				resultsBatch[i].Reagents[j].ControlResults = reagentControls
-			}
-			if retryResult {
-				resultsToRetry = append(resultsToRetry, resultsBatch[i])
-				continue
-			}
-			if resultsBatch[i].deaRawMessageID.Valid {
-				results = append(results, resultsBatch[i])
-				continue
-			}
-			messageInIDs = append(messageInIDs, resultsBatch[i].MessageInID)
-			resultsNotYetSyncedToDEA = append(resultsNotYetSyncedToDEA, resultsBatch[i])
-		}
-		messages, err := s.messageService.GetMessageInsByIDs(ctx, messageInIDs)
-		if err != nil {
-			time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
-				s.resultBatchesChan <- resultsBatch
-			})
-			continue
-		}
-		messagesByIDs := make(map[uuid.UUID]MessageIn)
-		for i := range messages {
-			messagesByIDs[messages[i].ID] = messages[i]
-		}
-		for _, result := range resultsNotYetSyncedToDEA {
-			message, ok := messagesByIDs[result.MessageInID]
+		select {
+		case <-ctx.Done():
+			return
+		case resultsBatch, ok := <-s.resultBatchesChan:
 			if !ok {
-				log.Error().Interface("messageInID", result.MessageInID).Msg("message ID of analysis result not found in database")
-				continue
-			}
-			if !message.deaRawMessageID.Valid {
-				resultsToRetry = append(resultsToRetry, result)
-				continue
+				log.Fatal().Msg("processing analysis result batches stopped: resultBatches channel closed")
 			}
 
-			result.deaRawMessageID = message.deaRawMessageID
-			err = s.analysisRepository.UpdateAnalysisResultDEARawMessageID(ctx, result.ID, result.deaRawMessageID)
-			if err != nil {
-				resultsToRetry = append(resultsToRetry, result)
+			if len(resultsBatch) < 1 {
 				continue
 			}
-			results = append(results, result)
-		}
-		if len(results) > 0 {
-			err = s.analysisService.QueueAnalysisResults(ctx, results)
-			if err != nil {
-				resultsToRetry = append(resultsToRetry, results...)
+			results := make([]AnalysisResult, 0)
+			resultsNotYetSyncedToDEA := make([]AnalysisResult, 0)
+			resultsToRetry := make([]AnalysisResult, 0)
+			messageInIDs := make([]uuid.UUID, 0)
+			for i := range resultsBatch {
+				retryResult := false
+				controls, controlsToRetry := s.updateControlResultsWithDEARawMessageID(ctx, resultsBatch[i].ControlResults)
+				if len(controlsToRetry) != 0 || len(controls) != len(resultsBatch[i].ControlResults) {
+					resultsToRetry = append(resultsToRetry, resultsBatch[i])
+					continue
+				}
+				resultsBatch[i].ControlResults = controls
+				for j := range resultsBatch[i].Reagents {
+					reagentControls, reagentControlsToRetry := s.updateControlResultsWithDEARawMessageID(ctx, resultsBatch[i].Reagents[j].ControlResults)
+					if len(reagentControlsToRetry) != 0 || len(reagentControls) != len(resultsBatch[i].Reagents[j].ControlResults) {
+						retryResult = true
+						break
+					}
+					resultsBatch[i].Reagents[j].ControlResults = reagentControls
+				}
+				if retryResult {
+					resultsToRetry = append(resultsToRetry, resultsBatch[i])
+					continue
+				}
+				if resultsBatch[i].deaRawMessageID.Valid {
+					results = append(results, resultsBatch[i])
+					continue
+				}
+				messageInIDs = append(messageInIDs, resultsBatch[i].MessageInID)
+				resultsNotYetSyncedToDEA = append(resultsNotYetSyncedToDEA, resultsBatch[i])
 			}
+			messages, err := s.messageService.GetMessageInsByIDs(ctx, messageInIDs)
+			if err != nil {
+				time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
+					s.resultBatchesChan <- resultsBatch
+				})
+				continue
+			}
+			messagesByIDs := make(map[uuid.UUID]MessageIn)
+			for i := range messages {
+				messagesByIDs[messages[i].ID] = messages[i]
+			}
+			for _, result := range resultsNotYetSyncedToDEA {
+				message, ok := messagesByIDs[result.MessageInID]
+				if !ok {
+					log.Error().Interface("messageInID", result.MessageInID).Msg("message ID of analysis result not found in database")
+					continue
+				}
+				if !message.deaRawMessageID.Valid {
+					resultsToRetry = append(resultsToRetry, result)
+					continue
+				}
+
+				result.deaRawMessageID = message.deaRawMessageID
+				err = s.analysisRepository.UpdateAnalysisResultDEARawMessageID(ctx, result.ID, result.deaRawMessageID)
+				if err != nil {
+					resultsToRetry = append(resultsToRetry, result)
+					continue
+				}
+				results = append(results, result)
+			}
+			if len(results) > 0 {
+				err = s.analysisService.QueueAnalysisResults(ctx, results)
+				if err != nil {
+					resultsToRetry = append(resultsToRetry, results...)
+				}
+			}
+			if len(resultsToRetry) == 0 {
+				continue
+			}
+			time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
+				s.resultBatchesChan <- resultsToRetry
+			})
 		}
-		if len(resultsToRetry) == 0 {
-			continue
-		}
-		time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
-			s.resultBatchesChan <- resultsToRetry
-		})
 	}
 }
 
@@ -1286,56 +1292,107 @@ func (s *skeleton) updateControlResultsWithDEARawMessageID(ctx context.Context, 
 
 func (s *skeleton) processControlResultBatches(ctx context.Context) {
 	for {
-		standaloneControlResultBatch, ok := <-s.controlResultBatchesChan
-		if !ok {
-			log.Fatal().Msg("processing control result batches stopped: controlResultBatchesChan channel closed")
-		}
-
-		if len(standaloneControlResultBatch) < 1 {
-			continue
-		}
-		controlResults := make([]ControlResult, 0)
-		standaloneControlResultMap := make(map[uuid.UUID]StandaloneControlResult)
-		controlResultsToRetry := make([]StandaloneControlResult, 0)
-		controlResultsToQueue := make([]StandaloneControlResult, 0)
-		for i := range standaloneControlResultBatch {
-			controlResults = append(controlResults, standaloneControlResultBatch[i].ControlResult)
-			standaloneControlResultMap[standaloneControlResultBatch[i].ControlResult.ID] = standaloneControlResultBatch[i]
-		}
-		controlResults, _ = s.updateControlResultsWithDEARawMessageID(ctx, controlResults)
-		for i := range controlResults {
-			if _, found := standaloneControlResultMap[controlResults[i].ID]; found {
-				standaloneControlResult := standaloneControlResultMap[controlResults[i].ID]
-				standaloneControlResult.ControlResult = controlResults[i]
-				standaloneControlResultMap[controlResults[i].ID] = standaloneControlResult
+		select {
+		case <-ctx.Done():
+			return
+		case standaloneControlResultBatch, ok := <-s.controlResultBatchesChan:
+			if !ok {
+				log.Fatal().Msg("processing control result batches stopped: controlResultBatchesChan channel closed")
 			}
-		}
-		for key, standaloneControlResult := range standaloneControlResultMap {
-			if standaloneControlResult.deaRawMessageID.Valid {
-				controlResultsToQueue = append(controlResultsToQueue, standaloneControlResultMap[key])
-			} else {
-				controlResultsToRetry = append(controlResultsToRetry, standaloneControlResultMap[key])
-			}
-		}
 
-		if len(controlResultsToQueue) > 0 {
-			err := s.analysisService.QueueControlResults(ctx, controlResultsToQueue)
-			if err != nil {
-				controlResultsToRetry = append(controlResultsToRetry, controlResultsToQueue...)
-			} else {
-				queuedControlIDs := make([]uuid.UUID, 0)
-				for i := range controlResultsToQueue {
-					queuedControlIDs = append(queuedControlIDs, controlResultsToQueue[i].ID)
+			if len(standaloneControlResultBatch) < 1 {
+				continue
+			}
+			controlResults := make([]ControlResult, 0)
+			standaloneControlResultMap := make(map[uuid.UUID]StandaloneControlResult)
+			controlResultsToRetry := make([]StandaloneControlResult, 0)
+			controlResultsToQueue := make([]StandaloneControlResult, 0)
+			for i := range standaloneControlResultBatch {
+				controlResults = append(controlResults, standaloneControlResultBatch[i].ControlResult)
+				standaloneControlResultMap[standaloneControlResultBatch[i].ControlResult.ID] = standaloneControlResultBatch[i]
+			}
+			controlResults, _ = s.updateControlResultsWithDEARawMessageID(ctx, controlResults)
+			for i := range controlResults {
+				if _, found := standaloneControlResultMap[controlResults[i].ID]; found {
+					standaloneControlResult := standaloneControlResultMap[controlResults[i].ID]
+					standaloneControlResult.ControlResult = controlResults[i]
+					standaloneControlResultMap[controlResults[i].ID] = standaloneControlResult
 				}
-				s.manager.SendControlResultIdsToAnalysisResultStatusRecalculation(queuedControlIDs)
 			}
+			for key, standaloneControlResult := range standaloneControlResultMap {
+				if standaloneControlResult.deaRawMessageID.Valid {
+					controlResultsToQueue = append(controlResultsToQueue, standaloneControlResultMap[key])
+				} else {
+					controlResultsToRetry = append(controlResultsToRetry, standaloneControlResultMap[key])
+				}
+			}
+
+			if len(controlResultsToQueue) > 0 {
+				err := s.analysisService.QueueControlResults(ctx, controlResultsToQueue)
+				if err != nil {
+					controlResultsToRetry = append(controlResultsToRetry, controlResultsToQueue...)
+				} else {
+					resultIDs := make([]uuid.UUID, 0)
+					for i := range controlResultsToQueue {
+						resultIDs = append(resultIDs, controlResultsToQueue[i].ResultIDs...)
+					}
+					s.analysisResultIDsFromControlResult <- resultIDs
+				}
+			}
+			if len(controlResultsToRetry) == 0 {
+				continue
+			}
+			time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
+				s.controlResultBatchesChan <- controlResultsToRetry
+			})
 		}
-		if len(controlResultsToRetry) == 0 {
-			continue
+	}
+}
+
+func (s *skeleton) processControlResultIDsFromControlResult(ctx context.Context) {
+	for {
+		select {
+		case analysisResultIDs, ok := <-s.analysisResultIDsFromControlResult:
+			if !ok {
+				log.Fatal().Msg("processing analysis result IDs stopped: analysisResultIDsFromControlResult channel closed")
+			}
+
+			if len(analysisResultIDs) < 1 {
+				continue
+			}
+
+			analysisResults, err := s.analysisService.GetAnalysisResultsByIDsWithRecalculatedStatus(ctx, analysisResultIDs, true)
+			if err != nil {
+				log.Error().Err(err).Msg("get analysis results by analysisResultIds with recalculated status failed")
+				time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
+					s.analysisResultIDsFromControlResult <- analysisResultIDs
+				})
+				continue
+			}
+			analysisResults = s.analysisService.ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(AnalysisResultSet{Results: analysisResults})
+
+			retryIDs := make([]uuid.UUID, 0)
+			for i := range analysisResults {
+				analyteRequests, err := s.analysisRepository.GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx, analysisResults[i].SampleCode, analysisResults[i].AnalyteMapping.AnalyteID)
+				if err != nil {
+					log.Error().Err(err).Msg("get analysis requests by sample code and analyteID failed")
+					retryIDs = append(retryIDs, analysisResults[i].ID)
+					continue
+				}
+
+				for j := range analyteRequests {
+					analysisResults[i].AnalysisRequest = analyteRequests[j]
+					s.manager.SendResultForProcessing(analysisResults[i])
+				}
+			}
+			if len(retryIDs) > 0 {
+				time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
+					s.analysisResultIDsFromControlResult <- retryIDs
+				})
+			}
+		case <-ctx.Done():
+			return
 		}
-		time.AfterFunc(time.Duration(s.config.ResultTransferFlushTimeout)*time.Second, func() {
-			s.controlResultBatchesChan <- controlResultsToRetry
-		})
 	}
 }
 
@@ -1365,21 +1422,47 @@ func (s *skeleton) analysisResultStatusRecalculationAndSendForProcessing(ctx con
 
 func (s *skeleton) analysisResultStatusRecalculationAndSendForProcessingBatches(ctx context.Context) {
 	for {
-		resultsBatch, ok := <-s.analysisResultStatusControlIdBatchesChan
-		if !ok {
-			log.Fatal().Msg("recalculating analysis result status batches stopped: resultBatches channel closed")
-		}
+		select {
+		case controlResultIDsBatch, ok := <-s.analysisResultStatusControlIdBatchesChan:
+			if !ok {
+				log.Fatal().Msg("recalculating analysis result status batches stopped: resultBatches channel closed")
+			}
 
-		if len(resultsBatch) < 1 {
-			continue
-		}
+			if len(controlResultIDsBatch) < 1 {
+				continue
+			}
 
-		err := s.analysisService.AnalysisResultStatusRecalculationAndSendForProcessingIfFinal(ctx, resultsBatch)
-		if err != nil {
-			time.AfterFunc(30*time.Second, func() {
-				s.analysisResultStatusControlIdBatchesChan <- resultsBatch
-			})
-			continue
+			controlResults, err := s.analysisRepository.GetControlResultsByIDs(ctx, controlResultIDsBatch)
+			if err != nil {
+				time.AfterFunc(30*time.Second, func() {
+					s.analysisResultStatusControlIdBatchesChan <- controlResultIDsBatch
+				})
+				continue
+			}
+			standaloneControlResults := make([]StandaloneControlResult, 0)
+			for controlResultID := range controlResults {
+				standaloneControlResults = append(standaloneControlResults, StandaloneControlResult{
+					ControlResult: controlResults[controlResultID],
+					Reagents:      nil,
+					ResultIDs:     nil,
+				})
+			}
+
+			go func(controlResults []StandaloneControlResult) {
+				for i := range controlResults {
+					s.manager.SendControlResultForProcessing(controlResults[i])
+				}
+			}(standaloneControlResults)
+
+			err = s.analysisService.AnalysisResultStatusRecalculationAndSendForProcessingIfFinal(ctx, controlResultIDsBatch)
+			if err != nil {
+				time.AfterFunc(30*time.Second, func() {
+					s.analysisResultStatusControlIdBatchesChan <- controlResultIDsBatch
+				})
+				continue
+			}
+		case <-ctx.Done():
+			return
 		}
 	}
 }
@@ -1409,21 +1492,25 @@ func (s *skeleton) validateControlResultsByAnalyteMappings(ctx context.Context) 
 
 func (s *skeleton) validateControlResultsByAnalyteMappingBatches(ctx context.Context) {
 	for {
-		resultsBatch, ok := <-s.controlValidationAnalyteMappingBatchesChan
-		if !ok {
-			log.Fatal().Msg("validating control result batches stopped: resultBatches channel closed")
-		}
+		select {
+		case <-ctx.Done():
+			return
+		case analyteMappingIDsBatch, ok := <-s.controlValidationAnalyteMappingBatchesChan:
+			if !ok {
+				log.Fatal().Msg("validating control result batches stopped: resultBatches channel closed")
+			}
 
-		if len(resultsBatch) < 1 {
-			continue
-		}
+			if len(analyteMappingIDsBatch) < 1 {
+				continue
+			}
 
-		err := s.analysisService.ValidateAndUpdatingExistingControlResults(ctx, resultsBatch)
-		if err != nil {
-			time.AfterFunc(30*time.Second, func() {
-				s.controlValidationAnalyteMappingBatchesChan <- resultsBatch
-			})
-			continue
+			err := s.analysisService.ValidateAndUpdatingExistingControlResults(ctx, analyteMappingIDsBatch)
+			if err != nil {
+				time.AfterFunc(30*time.Second, func() {
+					s.controlValidationAnalyteMappingBatchesChan <- analyteMappingIDsBatch
+				})
+				continue
+			}
 		}
 	}
 }
@@ -2042,10 +2129,11 @@ func NewSkeleton(ctx context.Context, serviceName, displayName string, requested
 		resultBatchesChan:                      make(chan []AnalysisResult, 100),
 		controlResultsBuffer:                   make([]StandaloneControlResult, 0, config.ResultTransferBatchSize),
 		controlResultBatchesChan:               make(chan []StandaloneControlResult, 100),
+		analysisResultIDsFromControlResult:     make(chan []uuid.UUID, 100),
 		controlValidationAnalyteMappingsBuffer: make([]uuid.UUID, 0, 500),
-		controlValidationAnalyteMappingBatchesChan: make(chan []uuid.UUID, 10),
+		controlValidationAnalyteMappingBatchesChan: make(chan []uuid.UUID, 100),
 		analysisResultStatusControlIdsBuffer:       make([]uuid.UUID, 0, 500),
-		analysisResultStatusControlIdBatchesChan:   make(chan []uuid.UUID, 10),
+		analysisResultStatusControlIdBatchesChan:   make(chan []uuid.UUID, 100),
 	}
 
 	return skeleton, nil

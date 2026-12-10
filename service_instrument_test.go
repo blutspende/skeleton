@@ -32,7 +32,7 @@ func TestCreateUpdateDeleteFtpConfig(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 
@@ -159,7 +159,7 @@ func TestFtpConfigConnectionModeChange(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 
@@ -281,7 +281,7 @@ func TestUpdateInstrument(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 
@@ -663,7 +663,7 @@ func TestNotVerifiedInstrument(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 
@@ -728,7 +728,7 @@ func TestUpdateExpectedControlResult(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepositoryMock, NewSkeletonManager(ctxWithCancel), NewInstrumentCache(), cerberusClientMock)
 
@@ -886,7 +886,7 @@ func TestUpdateExpectedControlResult2(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepositoryMock, NewSkeletonManager(ctxWithCancel), NewInstrumentCache(), cerberusClientMock)
 
@@ -1091,7 +1091,7 @@ func TestNotVerifiedExpectedControlResults(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepositoryMock, NewSkeletonManager(ctxWithCancel), NewInstrumentCache(), cerberusClientMock)
 
@@ -1172,7 +1172,7 @@ func TestTrimAndValidateHostname(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 

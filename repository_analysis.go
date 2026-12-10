@@ -519,14 +519,16 @@ type AnalysisRepository interface {
 }
 
 type analysisRepository struct {
-	db       db.DbConnection
-	dbSchema string
+	db                         db.DbConnection
+	dbSchema                   string
+	controlResultValidateHours int
 }
 
-func NewAnalysisRepository(db db.DbConnection, dbSchema string) AnalysisRepository {
+func NewAnalysisRepository(db db.DbConnection, dbSchema string, controlResultValidateHours int) AnalysisRepository {
 	return &analysisRepository{
-		db:       db,
-		dbSchema: dbSchema,
+		db:                         db,
+		dbSchema:                   dbSchema,
+		controlResultValidateHours: controlResultValidateHours,
 	}
 }
 
@@ -4049,7 +4051,7 @@ func (r *analysisRepository) GetControlResultsToValidate(ctx context.Context, an
 	FROM %s.sk_control_results skcr
 	INNER JOIN %s.sk_analyte_mappings sam ON skcr.analyte_mapping_id = sam.id
     INNER JOIN %s.sk_expected_control_result secr ON sam.id = secr.analyte_mapping_id AND skcr.sample_code = secr.sample_code
-	WHERE skcr.expected_control_result_id IS NULL`, r.dbSchema, r.dbSchema, r.dbSchema)
+	WHERE skcr.expected_control_result_id IS NULL AND secr.deleted_at IS NULL AND skcr.created_at > timezone('utc', now()-interval '%d hours')`, r.dbSchema, r.dbSchema, r.dbSchema, r.controlResultValidateHours)
 	if len(analyteMappingIds) > 0 {
 		query += " AND skcr.analyte_mapping_id IN (?) "
 	}

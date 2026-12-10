@@ -188,7 +188,7 @@ func New(ctx context.Context, serviceName, displayName string, requestedExtraVal
 
 	manager := NewSkeletonManager(ctx)
 	instrumentCache := NewInstrumentCache()
-	analysisRepository := NewAnalysisRepository(dbConn, dbSchema)
+	analysisRepository := NewAnalysisRepository(dbConn, dbSchema, config.ControlResultValidateHours)
 	instrumentRepository := NewInstrumentRepository(dbConn, dbSchema)
 	analysisService := NewAnalysisService(analysisRepository, instrumentRepository, deaClient, cerberusClient, manager)
 	conditionRepository := NewConditionRepository(dbConn, dbSchema)
