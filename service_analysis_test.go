@@ -2,12 +2,14 @@ package skeleton
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/blutspende/bloodlab-common/db"
 	"github.com/blutspende/bloodlab-common/instrumentenum"
 	"github.com/blutspende/bloodlab-common/timezone"
+	utils2 "github.com/blutspende/bloodlab-common/utils"
 	"github.com/blutspende/skeleton/utils"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -194,6 +196,8 @@ func TestCreateAnalysisResultStatusAndControlResultWithoutExpectedControlResult(
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsValid(t *testing.T) {
 	defer Recover(t)
 
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
+
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
 		ID:             uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
@@ -212,7 +216,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsVa
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.True(t, result.IsValid)
 	assert.True(t, result.IsComparedToExpectedResult)
@@ -221,6 +225,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsVa
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNotValid(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
@@ -240,7 +246,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNo
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.False(t, result.IsValid)
 	assert.True(t, result.IsComparedToExpectedResult)
@@ -249,6 +255,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereControlIsNo
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnValidatingResult(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	expectedControlResultCreatedAt, _ := formatTimeStringToBerlinTime("20240925162727", "20060102150405")
 	expectedControlResult := ExpectedControlResult{
@@ -268,7 +276,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnVali
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.NotNil(t, err)
 	assert.Equal(t, ErrUnsupportedExpectedControlResultFound, err)
 	assert.False(t, result.IsValid)
@@ -279,11 +287,13 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereErrorOnVali
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereResultNotValidated(t *testing.T) {
 	defer Recover(t)
 
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
+
 	analyteMapping := setupAnalyteMappingForControlValidation()
 
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	assert.Nil(t, err)
 	assert.False(t, result.IsValid)
 	assert.False(t, result.IsComparedToExpectedResult)
@@ -292,6 +302,8 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereResultNotVa
 
 func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereExpectedControlResultSampleCodeIsWildcard(t *testing.T) {
 	defer Recover(t)
+
+	analysisService := NewAnalysisService(&analysisRepositoryMock{}, &instrumentRepositoryMock{}, nil, nil, &mockManager{})
 
 	// Arrange
 	expectedControlResult := ExpectedControlResult{
@@ -304,7 +316,7 @@ func TestCalculateControlResultIsValidAndExpectedControlResultIdWhereExpectedCon
 	analyteMapping.ExpectedControlResults = []ExpectedControlResult{expectedControlResult}
 	controlResult := setupControlResultForValidation(analyteMapping, uuid.New())
 	// Act
-	result, err := setControlResultIsValidAndExpectedControlResultId(controlResult)
+	result, err := analysisService.SetControlResultIsValidAndExpectedControlResultId(controlResult)
 	// Assert
 	assert.Nil(t, err)
 	assert.True(t, result.IsValid)
@@ -1187,6 +1199,585 @@ func TestCreateAnalysisResultReagentRelations(t *testing.T) {
 	assert.Equal(t, extendedMockAnalysisRepo.uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(results[4].Reagents[0]))], results[4].Reagents[0].ID)
 }
 
+func TestCreateAnalysisResultWithReferencesAndCerberusIDs(t *testing.T) {
+	defer Recover(t)
+
+	resultYieldedAt, _ := formatTimeStringToBerlinTime("20240927162727", "20060102150405")
+	validUntil, _ := formatTimeStringToBerlinTime("20240930162727", "20060102150405")
+
+	analyteMappings := []AnalyteMapping{
+		{
+			ID:                uuid.MustParse("1bc041a7-5a48-4290-8f66-a3e8db64062d"),
+			InstrumentAnalyte: "TESTHIVDuo_01",
+			AnalyteID:         uuid.MustParse("fdc9dcd3-2133-4164-87ee-3f8a533fd18e"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("6a3d37b2-5ce0-4280-9fdc-770191594a28"),
+			InstrumentAnalyte: "TESTAHBC2_E-1",
+			AnalyteID:         uuid.MustParse("caeab718-833d-47e0-be6b-80d18c316ef8"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("4cc8385b-b849-457f-941e-ce193d575c71"),
+			InstrumentAnalyte: "TESTHBSAG_E-1",
+			AnalyteID:         uuid.MustParse("50dc8033-eefa-489d-9abc-07ad129e2782"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("f81b5918-3a5f-403f-8a56-11b93ea6d9fd"),
+			InstrumentAnalyte: "TESTAHCV2_E-1",
+			AnalyteID:         uuid.MustParse("a2523597-8083-48ba-b517-c9e1a95efeca"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("0b0810b7-6782-4416-8d96-bf1d45364fa6"),
+			InstrumentAnalyte: "TESTSYPH_E-1",
+			AnalyteID:         uuid.MustParse("0ddf53a1-bc84-40d2-8f11-570f6c82c147"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		},
+	}
+
+	instrument := Instrument{
+		ID:              uuid.MustParse("abb539a3-286f-4c15-a7b7-2e9adf6eab74"),
+		Name:            "TestInstrument",
+		Type:            instrumentenum.TypeAnalyzer,
+		ProtocolID:      uuid.MustParse("abb539a3-286f-4c15-a7b7-2e9adf6eab91"),
+		ProtocolName:    "Test Protocol",
+		Enabled:         true,
+		ConnectionMode:  instrumentenum.ConnectionModeTCPMixed,
+		ResultMode:      instrumentenum.ResultModeQualification,
+		Status:          "ONLINE",
+		Hostname:        "192.168.1.20",
+		AnalyteMappings: analyteMappings,
+	}
+
+	controlResult := ControlResult{
+		SampleCode:      "QC_Sample1",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "40",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("b16c53ed-3e95-468f-b891-1f48dfb7bee6")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	controlResult2 := ControlResult{
+		ID:              uuid.MustParse("9530d450-380b-4be0-8358-46599b7346a3"),
+		CerberusID:      utils2.UUIDToNullUUID(uuid.MustParse("9004d028-06f3-497d-a3c1-dc6674bb1b61")),
+		SampleCode:      "QC_Sample2",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "45",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("9c216bb8-a51b-4c3a-85ea-442e4e524725")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	controlResult3 := ControlResult{
+		SampleCode:      "QC_Sample3",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "50",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("9c216bb8-a51b-4c3a-85ea-442e4e524725")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	controlResult4 := ControlResult{
+		ID:              uuid.MustParse("2472c0a4-91ed-4bdf-8482-4068ed0ead97"),
+		CerberusID:      utils2.UUIDToNullUUID(uuid.MustParse("34211252-e507-406c-97e0-99699381e3de")),
+		SampleCode:      "QC_Sample4",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "55",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("9c216bb8-a51b-4c3a-85ea-442e4e524725")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	regents := []Reagent{
+		{
+			Manufacturer:   "Roche",
+			SerialNumber:   "000000001",
+			LotNo:          "000000002",
+			Type:           instrumentenum.ReagentTypeStandard,
+			Name:           "",
+			CreatedAt:      time.Time{},
+			ControlResults: []ControlResult{controlResult, controlResult2},
+		},
+		{
+			ID:             uuid.MustParse("8ecdb3b7-722e-4e21-8297-4e408061cce9"),
+			CerberusID:     utils2.UUIDToNullUUID(uuid.MustParse("e11665a5-21af-49f5-b93d-e93c81965654")),
+			Manufacturer:   "Roche",
+			SerialNumber:   "000000002",
+			LotNo:          "000000003",
+			Type:           instrumentenum.ReagentTypeStandard,
+			Name:           "",
+			CreatedAt:      time.Time{},
+			ControlResults: []ControlResult{controlResult, controlResult2},
+		},
+	}
+
+	analysisResults := []AnalysisResult{
+		{
+			AnalysisRequest:          AnalysisRequest{},
+			AnalyteMapping:           analyteMappings[0],
+			deaRawMessageID:          utils2.UUIDToNullUUID(uuid.MustParse("c4d8e716-4e6f-43b8-97bd-50174234f5e4")),
+			Instrument:               instrument,
+			SampleCode:               "SampleCode1",
+			MessageInID:              uuid.MustParse("92a2ba34-d891-4a1b-89fb-e0c4d717f729"),
+			Result:                   "pos",
+			ResultMode:               instrumentenum.ResultModeQualification,
+			Status:                   Final,
+			ResultYieldDateTime:      &resultYieldedAt,
+			ValidUntil:               validUntil,
+			Operator:                 "",
+			TechnicalReleaseDateTime: nil,
+			InstrumentRunID:          uuid.MustParse("c0dbcfb6-6a90-4ab6-bcab-0cfbec4abd06"),
+			Edited:                   false,
+			EditReason:               "",
+			IsInvalid:                false,
+			WarnFlag:                 false,
+			Warnings:                 nil,
+			ChannelResults:           nil,
+			ExtraValues:              nil,
+			Reagents:                 []Reagent{},
+			ControlResults:           []ControlResult{},
+			Images:                   nil,
+		}, {
+			AnalysisRequest:          AnalysisRequest{},
+			AnalyteMapping:           analyteMappings[1],
+			deaRawMessageID:          utils2.UUIDToNullUUID(uuid.MustParse("0758ab50-7e97-4418-9e75-813ebf2ea6c3")),
+			Instrument:               instrument,
+			SampleCode:               "SampleCode2",
+			MessageInID:              uuid.MustParse("92a2ba34-d891-4a1b-89fb-e0c4d717f729"),
+			Result:                   "pos",
+			ResultMode:               instrumentenum.ResultModeQualification,
+			Status:                   Final,
+			ResultYieldDateTime:      &resultYieldedAt,
+			ValidUntil:               validUntil,
+			Operator:                 "",
+			TechnicalReleaseDateTime: nil,
+			InstrumentRunID:          uuid.MustParse("c0dbcfb6-6a90-4ab6-bcab-0cfbec4abd06"),
+			Edited:                   false,
+			EditReason:               "",
+			IsInvalid:                false,
+			WarnFlag:                 false,
+			Warnings:                 nil,
+			ChannelResults:           nil,
+			ExtraValues:              nil,
+			Reagents:                 []Reagent{regents[0], regents[1]},
+			ControlResults:           []ControlResult{controlResult3, controlResult4},
+			Images:                   nil,
+		},
+	}
+
+	mockManager := &mockManager{}
+	extendedMockAnalysisRepo := &extendedMockAnalysisRepo{}
+	analysisService := NewAnalysisService(extendedMockAnalysisRepo, &instrumentRepositoryMock{}, nil, nil, mockManager)
+	results, err := analysisService.CreateAnalysisResultsBatch(context.TODO(), AnalysisResultSet{
+		Results: analysisResults,
+	})
+	assert.Nil(t, err)
+	assert.Equal(t, 2, len(results))
+	assert.Equal(t, analysisResults[0].SampleCode, results[0].SampleCode)
+	assert.Equal(t, 0, len(results[0].Reagents))
+	assert.Equal(t, analysisResults[1].SampleCode, results[1].SampleCode)
+	assert.Equal(t, 1, len(results[1].Reagents))
+	assert.Equal(t, regents[0].LotNo, results[1].Reagents[0].LotNo)
+	assert.Equal(t, regents[0].SerialNumber, results[1].Reagents[0].SerialNumber)
+	assert.Equal(t, 2, len(results[1].Reagents[0].ControlResults))
+	assert.ElementsMatch(t, []string{controlResult.SampleCode, controlResult3.SampleCode}, []string{results[1].Reagents[0].ControlResults[0].SampleCode, results[1].Reagents[0].ControlResults[1].SampleCode})
+	assert.Equal(t, 2, len(results[1].Reagents[0].ControlResultIDs))
+	assert.ElementsMatch(t, []uuid.UUID{controlResult2.ID, controlResult4.ID}, []uuid.UUID{results[1].Reagents[0].ControlResultIDs[0], results[1].Reagents[0].ControlResultIDs[1]})
+	assert.Equal(t, 1, len(results[1].ReagentReferences))
+	assert.Equal(t, regents[1].ID, results[1].ReagentReferences[0].ReagentID)
+	assert.Equal(t, 2, len(results[1].ReagentReferences[0].ControlResults))
+	assert.ElementsMatch(t, []string{controlResult.SampleCode, controlResult3.SampleCode}, []string{results[1].ReagentReferences[0].ControlResults[0].SampleCode, results[1].ReagentReferences[0].ControlResults[1].SampleCode})
+	assert.Equal(t, 2, len(results[1].ReagentReferences[0].ControlResultIDs))
+	assert.ElementsMatch(t, []uuid.UUID{controlResult2.ID, controlResult4.ID}, []uuid.UUID{results[1].ReagentReferences[0].ControlResultIDs[0], results[1].ReagentReferences[0].ControlResultIDs[1]})
+
+	//ControlResult does not have a specified ID, so the system was not able to tell if the two reagents have the same ControlResults or not, because without IDs the controls cannot be matched.
+	//Therefore, the system will create two separate ControlResults for the two reagents, even though we added the same ControlResults to both reagents.
+	assert.Equal(t, 2, len(extendedMockAnalysisRepo.analysisResultReagentRelationDAOs))
+	//3 analysisResult ControlResult relations based on the reagents and the other 2 based on the top level controlResults in the analysisResult
+	assert.Equal(t, 5, len(extendedMockAnalysisRepo.analysisResultControlResultRelationDAOs))
+	assert.Equal(t, 8, len(extendedMockAnalysisRepo.reagentControlResultRelationDAOs))
+}
+
+func TestCreateAnalysisResultWithControlResultsWithoutReagents(t *testing.T) {
+	defer Recover(t)
+
+	resultYieldedAt, _ := formatTimeStringToBerlinTime("20240927162727", "20060102150405")
+	validUntil, _ := formatTimeStringToBerlinTime("20240930162727", "20060102150405")
+
+	analyteMappings := []AnalyteMapping{
+		{
+			ID:                uuid.MustParse("1bc041a7-5a48-4290-8f66-a3e8db64062d"),
+			InstrumentAnalyte: "TESTHIVDuo_01",
+			AnalyteID:         uuid.MustParse("fdc9dcd3-2133-4164-87ee-3f8a533fd18e"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("6a3d37b2-5ce0-4280-9fdc-770191594a28"),
+			InstrumentAnalyte: "TESTAHBC2_E-1",
+			AnalyteID:         uuid.MustParse("caeab718-833d-47e0-be6b-80d18c316ef8"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("4cc8385b-b849-457f-941e-ce193d575c71"),
+			InstrumentAnalyte: "TESTHBSAG_E-1",
+			AnalyteID:         uuid.MustParse("50dc8033-eefa-489d-9abc-07ad129e2782"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("f81b5918-3a5f-403f-8a56-11b93ea6d9fd"),
+			InstrumentAnalyte: "TESTAHCV2_E-1",
+			AnalyteID:         uuid.MustParse("a2523597-8083-48ba-b517-c9e1a95efeca"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		}, {
+			ID:                uuid.MustParse("0b0810b7-6782-4416-8d96-bf1d45364fa6"),
+			InstrumentAnalyte: "TESTSYPH_E-1",
+			AnalyteID:         uuid.MustParse("0ddf53a1-bc84-40d2-8f11-570f6c82c147"),
+			ChannelMappings: []ChannelMapping{
+				{
+					InstrumentChannel: "TestInstrumentChannel",
+					ChannelID:         uuid.MustParse("6ded3ef2-4f98-45bb-b0d5-3ff3bd294d8b"),
+				},
+			},
+			ResultMappings: []ResultMapping{
+				{
+					Key:   "pos",
+					Value: "pos",
+					Index: 0,
+				},
+				{
+					Key:   "neg",
+					Value: "neg",
+					Index: 1,
+				},
+			},
+			ResultType:            "pein",
+			ControlResultRequired: true,
+		},
+	}
+
+	instrument := Instrument{
+		ID:              uuid.MustParse("abb539a3-286f-4c15-a7b7-2e9adf6eab74"),
+		Name:            "TestInstrument",
+		Type:            instrumentenum.TypeAnalyzer,
+		ProtocolID:      uuid.MustParse("abb539a3-286f-4c15-a7b7-2e9adf6eab91"),
+		ProtocolName:    "Test Protocol",
+		Enabled:         true,
+		ConnectionMode:  instrumentenum.ConnectionModeTCPMixed,
+		ResultMode:      instrumentenum.ResultModeQualification,
+		Status:          "ONLINE",
+		Hostname:        "192.168.1.20",
+		AnalyteMappings: analyteMappings,
+	}
+
+	controlResult := ControlResult{
+		SampleCode:      "QC_Sample1",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "40",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("b16c53ed-3e95-468f-b891-1f48dfb7bee6")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	controlResult2 := ControlResult{
+		ID:              uuid.MustParse("9530d450-380b-4be0-8358-46599b7346a3"),
+		CerberusID:      utils2.UUIDToNullUUID(uuid.MustParse("9004d028-06f3-497d-a3c1-dc6674bb1b61")),
+		SampleCode:      "QC_Sample2",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "45",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("9c216bb8-a51b-4c3a-85ea-442e4e524725")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	controlResult3 := ControlResult{
+		SampleCode:      "QC_Sample3",
+		AnalyteMapping:  analyteMappings[1],
+		Result:          "50",
+		deaRawMessageID: utils2.UUIDToNullUUID(uuid.MustParse("9c216bb8-a51b-4c3a-85ea-442e4e524725")),
+		ExpectedControlResultId: uuid.NullUUID{
+			UUID:  uuid.MustParse("5d175eb3-e70f-405e-ab33-c15a854f17a0"),
+			Valid: true,
+		},
+		IsValid:                    false,
+		IsComparedToExpectedResult: false,
+		ExaminedAt:                 resultYieldedAt,
+		InstrumentID:               instrument.ID,
+		Warnings:                   nil,
+		ChannelResults:             nil,
+		ExtraValues:                nil,
+	}
+
+	analysisResults := []AnalysisResult{
+		{
+			AnalysisRequest:          AnalysisRequest{},
+			AnalyteMapping:           analyteMappings[0],
+			deaRawMessageID:          utils2.UUIDToNullUUID(uuid.MustParse("c4d8e716-4e6f-43b8-97bd-50174234f5e4")),
+			Instrument:               instrument,
+			SampleCode:               "SampleCode1",
+			MessageInID:              uuid.MustParse("92a2ba34-d891-4a1b-89fb-e0c4d717f729"),
+			Result:                   "pos",
+			ResultMode:               instrumentenum.ResultModeQualification,
+			Status:                   Final,
+			ResultYieldDateTime:      &resultYieldedAt,
+			ValidUntil:               validUntil,
+			Operator:                 "",
+			TechnicalReleaseDateTime: nil,
+			InstrumentRunID:          uuid.MustParse("c0dbcfb6-6a90-4ab6-bcab-0cfbec4abd06"),
+			Edited:                   false,
+			EditReason:               "",
+			IsInvalid:                false,
+			WarnFlag:                 false,
+			Warnings:                 nil,
+			ChannelResults:           nil,
+			ExtraValues:              nil,
+			Reagents:                 []Reagent{},
+			ControlResults:           []ControlResult{controlResult3},
+			Images:                   nil,
+		},
+	}
+
+	mockManager := &mockManager{}
+	extendedMockAnalysisRepo := &extendedMockAnalysisRepo{}
+	analysisService := NewAnalysisService(extendedMockAnalysisRepo, &instrumentRepositoryMock{}, nil, nil, mockManager)
+	results, err := analysisService.CreateAnalysisResultsBatch(context.TODO(), AnalysisResultSet{
+		Results:        analysisResults,
+		ControlResults: []ControlResult{controlResult, controlResult2},
+	})
+	assert.Nil(t, err)
+	assert.Equal(t, 1, len(results))
+	assert.Equal(t, analysisResults[0].SampleCode, results[0].SampleCode)
+	assert.Equal(t, 0, len(results[0].Reagents))
+	assert.Equal(t, 0, len(results[0].ReagentReferences))
+	assert.Equal(t, 2, len(results[0].ControlResults))
+	assert.Equal(t, 1, len(results[0].ControlResultIDs))
+
+	assert.Equal(t, 0, len(extendedMockAnalysisRepo.analysisResultReagentRelationDAOs))
+	assert.Equal(t, 3, len(extendedMockAnalysisRepo.analysisResultControlResultRelationDAOs))
+	assert.Equal(t, 0, len(extendedMockAnalysisRepo.reagentControlResultRelationDAOs))
+}
+
 func TestCreateAnalysisResultWithNonUniqueReagentsAndControlResults(t *testing.T) {
 	defer Recover(t)
 
@@ -1949,29 +2540,60 @@ type extendedMockAnalysisRepo struct {
 	analysisResultControlResultRelationDAOs []analysisResultControlResultRelationDAO
 	analysisResultReagentRelationDAOs       []analysisResultReagentRelationDAO
 	reagentControlResultRelationDAOs        []reagentControlResultRelationDAO
+	cerberusQueueItemDao                    cerberusQueueItemDAO
 	uniqueReagentIDMap                      map[string]uuid.UUID
 }
 
-func (r *extendedMockAnalysisRepo) CreateReagents(ctx context.Context, reagents []Reagent) ([]uuid.UUID, error) {
-	ids := make([]uuid.UUID, 0)
+func (r *extendedMockAnalysisRepo) CreateAnalysisResultQueueItem(ctx context.Context, analysisResults []AnalysisResult) (uuid.UUID, error) {
+	log.Trace().Int("analysisResultCount", len(analysisResults)).Msg("Creating analysis result queue item")
+
+	if len(analysisResults) < 1 {
+		return uuid.Nil, nil
+	}
+	analysisResultSetTOs, err := convertAnalysisResultsToTOs(analysisResults)
+	if err != nil {
+		log.Error().Err(err).Msg(msgConvertAnalysisResultsFailed)
+		return uuid.Nil, ErrConvertAnalysisResultsFailed
+	}
+	jsonData, err := json.Marshal(analysisResultSetTOs)
+	if err != nil {
+		log.Error().Err(err).
+			Interface("analysisResultSets", analysisResultSetTOs).
+			Msg("Failed to marshal analysis results, skipping further processing until manual intervention")
+		return uuid.Nil, ErrMarshalAnalysisResultsFailed
+	}
+
+	cerberusQueueItem := cerberusQueueItemDAO{
+		ID:          uuid.New(),
+		JsonMessage: string(jsonData),
+		DataType:    AnalysisResultDataType,
+	}
+	r.cerberusQueueItemDao = cerberusQueueItem
+	return cerberusQueueItem.ID, nil
+}
+
+func (r *extendedMockAnalysisRepo) CreateReagentBatch(ctx context.Context, reagents []Reagent) ([]Reagent, error) {
 	r.uniqueReagentIDMap = make(map[string]uuid.UUID)
 	for i, reagent := range reagents {
 		if _, ok := r.uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]; !ok {
-			newReagentId := uuid.New()
-			reagents[i].ID = newReagentId
+			newReagentId := reagents[i].ID
+			if reagents[i].ID == uuid.Nil {
+				newReagentId = uuid.New()
+				reagents[i].ID = newReagentId
+			}
 			r.uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))] = newReagentId
-			ids = append(ids, newReagentId)
 		} else {
 			reagents[i].ID = r.uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]
-			ids = append(ids, r.uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))])
 		}
 	}
-	return ids, nil
+	return reagents, nil
 }
 
 func (r *extendedMockAnalysisRepo) CreateControlResultBatch(ctx context.Context, controlResults []ControlResult) ([]ControlResult, error) {
 	for i := range controlResults {
-		controlResults[i].ID = uuid.New()
+		if controlResults[i].ID == uuid.Nil {
+			controlResults[i].ID = uuid.New()
+		}
 	}
 	return controlResults, nil
 }

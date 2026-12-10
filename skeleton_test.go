@@ -58,7 +58,7 @@ func TestSubmitAnalysisResultWithoutRequests(t *testing.T) {
 		GetUnprocessedControlResultIDsRetryMinutes:  5,
 	}
 
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	instrumentRepository := NewInstrumentRepository(dbConn, schemaName)
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -196,7 +196,7 @@ func TestSubmitAnalysisResultWithRequests(t *testing.T) {
 		GetUnprocessedControlResultIDsRetryMinutes:  5,
 	}
 
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	instrumentRepository := NewInstrumentRepository(dbConn, schemaName)
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -444,7 +444,7 @@ func TestAnalysisResultsReprocessing(t *testing.T) {
 	conditionRepository := NewConditionRepository(dbConn, schemaName)
 	conditionService := NewConditionService(conditionRepository)
 	sortingRuleRepository := NewSortingRuleRepository(dbConn, schemaName)
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	sortingRuleService := NewSortingRuleService(analysisRepository, conditionService, sortingRuleRepository)
 	instrumentService := NewInstrumentService(sortingRuleService, instrumentRepository, NewSkeletonManager(ctx), NewInstrumentCache(), cerberusClientMock)
 	consoleLogService := NewConsoleLogService(cerberusClientMock, 30)
@@ -732,8 +732,8 @@ func TestSubmitControlResultsProcessing(t *testing.T) {
 	assert.Nil(t, err)
 
 	time.Sleep(3 * time.Second)
-	assert.Equal(t, 2, len(skeletonManagerMock.AnalysisResultsForProcessing))
-	assert.Equal(t, 0, len(skeletonManagerMock.StandaloneControlResultsForProcessing))
+	assert.Equal(t, 0, len(skeletonManagerMock.AnalysisResultsForProcessing))
+	assert.Equal(t, 1, len(skeletonManagerMock.StandaloneControlResultsForProcessing))
 
 	analysisRepositoryMock.analysisResultsById = make([]AnalysisResult, 0)
 	analysisRepositoryMock.analysisRequests = make([]AnalysisRequest, 0)
@@ -814,8 +814,8 @@ func TestSubmitControlResultsProcessing(t *testing.T) {
 	assert.Nil(t, err)
 
 	time.Sleep(3 * time.Second)
-	assert.Equal(t, 2, len(skeletonManagerMock.AnalysisResultsForProcessing))
-	assert.Equal(t, 2, len(skeletonManagerMock.StandaloneControlResultsForProcessing))
+	assert.Equal(t, 0, len(skeletonManagerMock.AnalysisResultsForProcessing))
+	assert.Equal(t, 3, len(skeletonManagerMock.StandaloneControlResultsForProcessing))
 
 	analysisRepositoryMock.analysisResultsById = []AnalysisResult{analysisResults[0]}
 	analysisRepositoryMock.analysisRequests = analysisRequests
@@ -843,7 +843,7 @@ func TestSubmitControlResultsProcessing(t *testing.T) {
 	assert.Nil(t, err)
 
 	time.Sleep(3 * time.Second)
-	assert.Equal(t, 1, len(skeletonManagerMock.AnalysisResultsForProcessing))
+	assert.Equal(t, 0, len(skeletonManagerMock.AnalysisResultsForProcessing))
 	assert.Equal(t, 3, len(skeletonManagerMock.StandaloneControlResultsForProcessing))
 }
 
@@ -884,7 +884,7 @@ func TestSubmitAnalysisResultFieldValidations(t *testing.T) {
 		GetUnprocessedControlResultIDsRetryMinutes:  5,
 	}
 
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	instrumentRepository := NewInstrumentRepository(dbConn, schemaName)
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -1058,7 +1058,7 @@ func TestSubmitControlResultsFieldValidations(t *testing.T) {
 		GetUnprocessedControlResultIDsRetryMinutes:  5,
 	}
 
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	instrumentRepository := NewInstrumentRepository(dbConn, schemaName)
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -1175,7 +1175,7 @@ func TestSampleSeenRegistration(t *testing.T) {
 		GetUnprocessedControlResultIDsRetryMinutes:  5,
 	}
 
-	analysisRepository := NewAnalysisRepository(dbConn, schemaName)
+	analysisRepository := NewAnalysisRepository(dbConn, schemaName, 24)
 	instrumentRepository := NewInstrumentRepository(dbConn, schemaName)
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -1463,6 +1463,14 @@ func (m *cerberusClientMock) SendControlResultBatch(controlResults []StandaloneC
 	return ControlResultBatchResponse{}, nil
 }
 
+type controlResultMessageServiceMock struct {
+	MessageService
+}
+
+func (m *controlResultMessageServiceMock) GetMessageInsByIDs(ctx context.Context, messageIDs []uuid.UUID) ([]MessageIn, error) {
+	return nil, nil
+}
+
 type analysisServiceMock struct {
 }
 
@@ -1495,6 +1503,9 @@ func (m *analysisServiceMock) CreateAnalysisResultsBatch(ctx context.Context, an
 	}
 	return analysisResults.Results, nil
 }
+func (m *analysisServiceMock) ProcessAnalysisResultSetAndSeparateKnownControlResultsAndReagents(analysisResultSet AnalysisResultSet) []AnalysisResult {
+	return analysisResultSet.Results
+}
 func (m *analysisServiceMock) CreateControlResultBatch(ctx context.Context, controlResults []StandaloneControlResult) ([]StandaloneControlResult, error) {
 	return nil, nil
 }
@@ -1524,16 +1535,20 @@ func (m *analysisServiceMock) ProcessStuckImagesToCerberus(ctx context.Context) 
 func (m *analysisServiceMock) SetAnalysisResultStatusBasedOnControlResults(ctx context.Context, analysisResult AnalysisResult, commonControlResults []ControlResult, reValidateControlResult bool) (AnalysisResult, error) {
 	return analysisResult, nil
 }
+func (m *analysisServiceMock) SetControlResultIsValidAndExpectedControlResultId(controlResult ControlResult) (ControlResult, error) {
+	return controlResult, nil
+}
 func (m *analysisServiceMock) GetAnalysisResultIDsNotSavedIntoCerberusByAnalysisResultIDMap(ctx context.Context, analysisResultIDMap map[uuid.UUID]interface{}) (map[uuid.UUID]interface{}, error) {
 	return nil, nil
 }
 
 type analysisRepositoryMock struct {
-	analysisResultsById                 []AnalysisResult
-	analysisRequests                    []AnalysisRequest
-	controlResults                      []ControlResult
-	savedWorkItemIDs                    map[uuid.UUID]any
-	analysisResultIDsNotSavedToCerberus []uuid.UUID
+	getAnalysisRequestsBySampleCodeAndAnalyteIDFunc func(context.Context, string, uuid.UUID) ([]AnalysisRequest, error)
+	analysisResultsById                             []AnalysisResult
+	analysisRequests                                []AnalysisRequest
+	controlResults                                  []ControlResult
+	savedWorkItemIDs                                map[uuid.UUID]any
+	analysisResultIDsNotSavedToCerberus             []uuid.UUID
 }
 
 func (m *analysisRepositoryMock) GetAnalysisResultsBySampleCodes(ctx context.Context, sampleCodes []string, cutoffDays int) (map[string][]AnalysisResult, error) {
@@ -1563,23 +1578,6 @@ func (m *analysisRepositoryMock) UpdateCerberusQueueItemStatus(ctx context.Conte
 	return nil
 }
 
-func (m *analysisRepositoryMock) CreateReagents(ctx context.Context, reagents []Reagent) ([]uuid.UUID, error) {
-	ids := make([]uuid.UUID, 0)
-	uniqueReagentIDMap := make(map[string]uuid.UUID)
-	for i, reagent := range reagents {
-		if _, ok := uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]; !ok {
-			newReagentId := uuid.New()
-			reagents[i].ID = newReagentId
-			uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))] = newReagentId
-			ids = append(ids, newReagentId)
-		} else {
-			reagents[i].ID = uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]
-			ids = append(ids, uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))])
-		}
-	}
-	return ids, nil
-}
-
 func (m *analysisRepositoryMock) GetReagentsByIDs(ctx context.Context, reagentIDs []uuid.UUID) (map[uuid.UUID]Reagent, error) {
 	return make(map[uuid.UUID]Reagent), nil
 }
@@ -1589,7 +1587,15 @@ func (m *analysisRepositoryMock) CreateControlResultBatch(ctx context.Context, c
 }
 
 func (m *analysisRepositoryMock) GetControlResultsByIDs(ctx context.Context, controlResultIDs []uuid.UUID) (map[uuid.UUID]ControlResult, error) {
-	return make(map[uuid.UUID]ControlResult), nil
+	controlResults := make(map[uuid.UUID]ControlResult)
+	for i := range m.controlResults {
+		for j := range controlResultIDs {
+			if m.controlResults[i].ID == controlResultIDs[j] {
+				controlResults[m.controlResults[i].ID] = m.controlResults[i]
+			}
+		}
+	}
+	return controlResults, nil
 }
 
 func (m *analysisRepositoryMock) CreateReagentControlResultRelations(ctx context.Context, relationDAOs []reagentControlResultRelationDAO) error {
@@ -1621,6 +1627,10 @@ func (m *analysisRepositoryMock) GetAnalysisResultIdsWhereLastestControlIsInvali
 }
 
 func (m *analysisRepositoryMock) MarkReagentControlResultRelationsAsProcessed(ctx context.Context, controlResultID uuid.UUID, reagentIDs []uuid.UUID) error {
+	return nil
+}
+
+func (m *analysisRepositoryMock) MarkReagentAnalysisResultRelationsAsProcessed(ctx context.Context, reagentID uuid.UUID, analysisResultIDs []uuid.UUID) error {
 	return nil
 }
 
@@ -1661,6 +1671,9 @@ func (m *analysisRepositoryMock) CreateAnalysisRequestsBatch(ctx context.Context
 	return analysisRequestIDs, nil
 }
 func (m *analysisRepositoryMock) GetAnalysisRequestsBySampleCodeAndAnalyteID(ctx context.Context, sampleCodes string, analyteID uuid.UUID) ([]AnalysisRequest, error) {
+	if m.getAnalysisRequestsBySampleCodeAndAnalyteIDFunc != nil {
+		return m.getAnalysisRequestsBySampleCodeAndAnalyteIDFunc(ctx, sampleCodes, analyteID)
+	}
 	if len(m.analysisRequests) > 0 {
 		return m.analysisRequests, nil
 	}
@@ -1724,13 +1737,26 @@ func (m *analysisRepositoryMock) CreateChannelResultQuantitativeValues(ctx conte
 	return nil
 }
 func (m *analysisRepositoryMock) CreateReagentBatch(ctx context.Context, reagents []Reagent) ([]Reagent, error) {
-	return nil, nil
+	uniqueReagentIDMap := make(map[string]uuid.UUID)
+	for i, reagent := range reagents {
+		if _, ok := uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]; !ok {
+			newReagentId := uuid.New()
+			reagents[i].ID = newReagentId
+			uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))] = newReagentId
+		} else {
+			reagents[i].ID = uniqueReagentIDMap[getUniqueReagentString(convertReagentToDAO(reagent))]
+		}
+	}
+	return reagents, nil
 }
 func (m *analysisRepositoryMock) CreateControlResultsFromReagents(ctx context.Context, reagentMap map[uuid.UUID][]Reagent) (map[uuid.UUID][]Reagent, error) {
 	for analysisResultId, reagents := range reagentMap {
 		for i, reagent := range reagents {
 			for j := range reagent.ControlResults {
-				reagentMap[analysisResultId][i].ControlResults[j].ID = uuid.New()
+				if reagent.ControlResults[j].ID == uuid.Nil {
+					reagent.ControlResults[j].ID = uuid.New()
+				}
+				reagentMap[analysisResultId][i].ControlResults[j].ID = reagent.ControlResults[j].ID
 			}
 		}
 	}
